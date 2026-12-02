@@ -21,11 +21,13 @@ object Coord {
 
     private const val BOARD_COLUMNS = "ABCDEFGHJKLMNOPQRSTUVWXYZ" // как на доске: буквы I нет
 
+    /** Подпись столбца на краю доски: A, B, … (без I). */
+    fun columnLabel(x: Int): String = if (x in BOARD_COLUMNS.indices) BOARD_COLUMNS[x].toString() else "?"
+
     /** Название точки как на доске: столбец буквой (без I), строка считается снизу. Пас — «Пас». */
     fun label(x: Int, y: Int, height: Int): String {
         if (x < 0 || y < 0) return "Пас"
-        val col = if (x < BOARD_COLUMNS.length) BOARD_COLUMNS[x].toString() else "?"
-        return "$col${height - y}"
+        return "${columnLabel(x)}${height - y}"
     }
 
     /** Строка вида "aabbcc" → список точек. Нераспознанные пары пропускаются. */

@@ -72,6 +72,8 @@ data class GameData(
     val removed: String,
     /** Фора ставится самим игроком (чёрные делают подряд [handicap] ходов), а не стоит заранее на звёздных точках. */
     val freeHandicap: Boolean = false,
+    /** В партии запрещён анализ (настройка при создании вызова): игрокам нельзя строить варианты, пока партия идёт. */
+    val disableAnalysis: Boolean = false,
 )
 
 data class MoveEvent(val moveNumber: Int?, val x: Int, val y: Int)
@@ -149,6 +151,7 @@ object Wire {
             initialWhite = init?.str("white") ?: "",
             removed = o.str("removed") ?: "",
             freeHandicap = o.bool("free_handicap_placement") ?: false,
+            disableAnalysis = o.bool("disable_analysis") ?: false,
         )
     }
 

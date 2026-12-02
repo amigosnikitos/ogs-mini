@@ -1,8 +1,19 @@
 package com.example.ogsmini.core
 
-/** Ход в дереве партии: чей камень и куда. Пас — координаты (-1, -1). */
-data class TreeMove(val color: Stone, val x: Int, val y: Int) {
-    val isPass: Boolean get() = x < 0 || y < 0
+/**
+ * Что делает узел дерева. PLAY — обычный ход (очередь переходит к сопернику, камни снимаются по правилам).
+ * SETUP и ERASE — правка позиции в анализе, как инструменты «чёрные/белые камни» на сайте: камень просто
+ * появляется или исчезает, очерёдность и захваты не затрагиваются.
+ */
+enum class MoveKind { PLAY, SETUP, ERASE }
+
+/**
+ * Узел дерева партии: чей камень и куда. Пас — координаты (-1, -1).
+ * У ERASE [color] — цвет убранного камня.
+ */
+data class TreeMove(val color: Stone, val x: Int, val y: Int, val kind: MoveKind = MoveKind.PLAY) {
+    val isEdit: Boolean get() = kind != MoveKind.PLAY
+    val isPass: Boolean get() = kind == MoveKind.PLAY && (x < 0 || y < 0)
 }
 
 /** Очерёдность ходов — одно и то же правило для самой партии и для анализа. */
@@ -50,6 +61,15 @@ class MoveNode internal constructor(
         internal set
     internal val branches = ArrayList<MoveNode>()
 
+    /** Сколько настоящих ходов (не правок позиции) сыграно до этой позиции включительно. */
+    internal val plays: Int = (parent?.plays ?: 0) + (if (move != null && !move.isEdit) 1 else 0)
+
+    /** Цвет линии ветки на схеме (0..6) или -1, пока схема этого узла не строилась. Раз выданный, он не меняется. */
+    internal var lineColor: Int = -1
+
+    /** Пометки на доске в этой позиции: индекс точки (y * ширина + x) → пометка. */
+    internal val marks = LinkedHashMap<Int, Mark>()
+
     /** Какое продолжение выбрано последним: в него ведёт «вперёд», когда выбор не очевиден. */
     internal var hint: MoveNode? = null
 
@@ -74,6 +94,33 @@ data class NodeInfo(
     val indent: Int = 0,
     val current: Boolean = false,
 )
+
+enum class MarkShape { TRIANGLE, SQUARE, CIRCLE, CROSS }
+
+/** Пометка на точке доски: фигура либо надпись (буква или число). */
+data class Mark(val shape: MarkShape? = null, val label: String = "")
+
+/**
+ * Узел на схеме дерева. [x] — столбец (по номеру хода), [y] — строка: основная линия всегда в строке 0,
+ * варианты ниже. [parent] — индекс родителя в [TreeLayout.nodes] (у корня -1).
+ */
+data class LayoutNode(
+    val id: Int,
+    val x: Int,
+    val y: Int,
+    val parent: Int,
+    val number: Int,
+    val move: TreeMove?,
+    val trunk: Boolean,
+    /** Цвет линии ветки, 0..6 — индекс в палитре интерфейса. */
+    val lineColor: Int,
+    /** Узел лежит на показанной линии; остальные на схеме рисуются бледнее. */
+    val onPath: Boolean,
+    val current: Boolean,
+)
+
+/** Схема дерева: узлы в порядке обхода (родитель раньше потомков), размеры в клетках. */
+class TreeLayout(val nodes: List<LayoutNode>, val columns: Int, val rows: Int)
 
 /**
  * Дерево ходов партии: основная линия (то, что сыграно на самом деле, её присылает сервер) и ветки-варианты,
@@ -209,6 +256,11 @@ class GameTree(val setup: TreeSetup) {
         return true
     }
 
+    /** Шаг на [n] ходов вперёд (отрицательное — назад), как кнопки «±10». Останавливается там, где идти некуда. */
+    fun stepBy(n: Int) {
+        if (n >= 0) repeat(n) { if (!next()) return } else repeat(-n) { if (!prev()) return }
+    }
+
     /** В конец показанной линии: до последнего хода основной линии или до конца варианта. */
     fun last() {
         var n = cursor
@@ -318,7 +370,10 @@ class GameTree(val setup: TreeSetup) {
     fun play(x: Int, y: Int): PlayCheck {
         if (!analysis) return PlayCheck.OFF_BOARD
         val node = cursor
-        val existing = node.children.firstOrNull { val m = it.move; m != null && m.x == x && m.y == y }
+        val existing = node.children.firstOrNull {
+            val m = it.move
+            m != null && m.kind == MoveKind.PLAY && m.x == x && m.y == y
+        }
         if (existing != null) {
             node.hint = existing
             cursor = existing
@@ -353,6 +408,77 @@ class GameTree(val setup: TreeSetup) {
         version++
     }
 
+    /**
+     * Инструмент «чёрные/белые камни» в анализе: ставит камень [color] без очерёдности и без снятия камней.
+     * Если в точке уже стоит камень такого же цвета, он убирается. Камень другого цвета заменяется.
+     * Как и обычный ход, это новая ветка; такая же правка, уже сделанная здесь, просто открывается.
+     */
+    fun editStone(x: Int, y: Int, color: Stone): Boolean {
+        if (!analysis) return false
+        val node = cursor
+        val b = boardAt(node)
+        if (!b.inside(x, y)) return false
+        val move = TreeMove(color, x, y, if (b.get(x, y) == color) MoveKind.ERASE else MoveKind.SETUP)
+        val existing = node.children.firstOrNull { it.move == move }
+        if (existing != null) {
+            node.hint = existing
+            cursor = existing
+            return true
+        }
+        addBranch(node, move)
+        return true
+    }
+
+    // ------------------------------------------------------------------ пометки
+
+    /** Пометки в позиции [node]: индекс точки (y * ширина + x) → пометка. Результат не изменять. */
+    fun marks(node: MoveNode = cursor): Map<Int, Mark> = node.marks
+
+    /** Фигура-пометка: повторное нажатие на ту же фигуру снимает её, другая пометка заменяется. */
+    fun toggleShape(x: Int, y: Int, shape: MarkShape): Boolean {
+        if (!analysis || x !in 0 until width || y !in 0 until height) return false
+        val i = y * width + x
+        val m = cursor.marks
+        if (m[i]?.shape == shape) m.remove(i) else m[i] = Mark(shape = shape)
+        return true
+    }
+
+    /**
+     * Надпись: на пустой точке ставится следующая свободная буква (A, B, …) либо число (1, 2, …), а нажатие
+     * на уже подписанную точку убирает надпись.
+     */
+    fun toggleLabel(x: Int, y: Int, numbers: Boolean): Boolean {
+        if (!analysis || x !in 0 until width || y !in 0 until height) return false
+        val i = y * width + x
+        val m = cursor.marks
+        if (m[i]?.label?.isNotEmpty() == true) {
+            m.remove(i)
+            return true
+        }
+        val used = m.values.mapNotNull { it.label.takeIf { s -> s.isNotEmpty() } }.toSet()
+        var n = 0
+        while (true) {
+            val candidate = if (numbers) (n + 1).toString() else letterLabel(n)
+            if (candidate !in used) {
+                m[i] = Mark(label = candidate)
+                return true
+            }
+            n++
+        }
+    }
+
+    // A..Z, дальше AA, AB, … как столбцы таблицы
+    private fun letterLabel(n: Int): String {
+        var k = n
+        val sb = StringBuilder()
+        while (true) {
+            sb.append('A' + k % 26)
+            k = k / 26 - 1
+            if (k < 0) break
+        }
+        return sb.reverse().toString()
+    }
+
     val canDeleteBranch: Boolean get() = analysis && !cursor.trunk && cursor.parent != null
 
     /** Удалить ветку, на которой стоит курсор (вместе с продолжениями). Ходы партии не удаляются. */
@@ -369,10 +495,15 @@ class GameTree(val setup: TreeSetup) {
 
     // ------------------------------------------------------------------ вопросы
 
-    /** Чей ход в позиции [node]. */
+    /** Чей ход в позиции [node]. Правки позиции (камни, поставленные инструментом) очередь не меняют. */
     fun colorToPlay(node: MoveNode = cursor): Stone {
-        val m = node.move ?: return setup.initialPlayer
-        return TurnRules.next(m.color, node.number - 1, setup.handicap, setup.freeHandicap)
+        var n: MoveNode = node
+        while (true) {
+            val m = n.move
+            if (m == null) return setup.initialPlayer
+            if (!m.isEdit) return TurnRules.next(m.color, n.plays - 1, setup.handicap, setup.freeHandicap)
+            n = n.parent ?: return setup.initialPlayer
+        }
     }
 
     private var cacheId = -1
@@ -397,7 +528,17 @@ class GameTree(val setup: TreeSetup) {
         }
         for (i in path.indices.reversed()) {
             val m = path[i].move ?: continue
-            b.play(m.x, m.y, m.color)
+            when (m.kind) {
+                MoveKind.PLAY -> b.play(m.x, m.y, m.color)
+                MoveKind.SETUP -> {
+                    b.setStone(m.x, m.y, m.color)
+                    b.pass() // правка позиции сбрасывает ко и отметку последнего хода
+                }
+                MoveKind.ERASE -> {
+                    b.setStone(m.x, m.y, null)
+                    b.pass()
+                }
+            }
         }
         cacheId = node.id
         cacheVersion = version
@@ -449,6 +590,114 @@ class GameTree(val setup: TreeSetup) {
         if (c.isEmpty()) return
         stack.add(c[0] to indent)
         for (i in c.lastIndex downTo 1) stack.add(c[i] to indent + 1)
+    }
+
+    // ------------------------------------------------------------------ схема дерева
+
+    private var layoutCache: TreeLayout? = null
+    private var layoutKey: Triple<Int, Int, Boolean>? = null
+
+    /**
+     * Схема дерева, как диаграмма ходов на сайте OGS: основная линия — строка 0, столбец равен номеру хода,
+     * варианты ниже. Раскладка по тем же правилам, что на сайте:
+     *  * узлы ставятся с конца основной линии к началу, ветки — по порядку создания;
+     *  * ветка занимает строку ниже всего, что в её столбце уже стоит;
+     *  * у родителя ветки в этом столбце резервируются клетки для линии ветки, поэтому линии не пересекают чужие узлы;
+     *  * цвет линии ветки хранится в узле и не меняется при перестройке.
+     * Результат кэшируется до изменения дерева или курсора.
+     */
+    fun layout(): TreeLayout {
+        val key = Triple(version, cursor.id, analysis)
+        layoutCache?.let { if (key == layoutKey) return it }
+        val built = TreeLayouter(this).build()
+        layoutCache = built
+        layoutKey = key
+        return built
+    }
+
+    private class TreeLayouter(val tree: GameTree) {
+        private val maxDepth = 2500
+        private val bottom = ArrayList<Int>() // самая нижняя занятая строка в каждом столбце
+        private val px = HashMap<Int, Int>()
+        private val py = HashMap<Int, Int>()
+
+        private fun bottomAt(x: Int): Int {
+            while (bottom.size <= x) bottom.add(0)
+            return bottom[x]
+        }
+
+        /** Раскладывает поддерево [node] с корнем в столбце [x]. Возвращает строку, в которую встал сам узел. */
+        private fun place(node: MoveNode, x: Int, minYIn: Int, colorIn: Int, depth: Int): Int {
+            var minY = maxOf(bottomAt(x) + 1, minYIn)
+            if (depth < maxDepth) {
+                node.trunkNext?.let { place(it, x + 1, 0, (node.number + 1) % COLORS, depth + 1) }
+            }
+            if (node.lineColor < 0) node.lineColor = colorIn
+            if (depth < maxDepth) {
+                var next = node.lineColor + node.number
+                for ((i, branch) in node.branches.withIndex()) {
+                    next %= COLORS
+                    if (i > 0 && next == node.lineColor) next = (next + 2) % COLORS // соседние цвета не повторяются
+                    val color: Int
+                    if (i == 0) {
+                        color = node.lineColor
+                    } else {
+                        color = next
+                        next++
+                    }
+                    val row = place(branch, x + 1, minY, color, depth + 1)
+                    if (i == 0) minY = maxOf(minY, row - 1)
+                    next++
+                }
+            }
+            val y = if (node.trunk) 0 else minY
+            px[node.id] = x
+            py[node.id] = y
+            bottom[x] = maxOf(y, bottomAt(x))
+            if (x > 0) bottom[x - 1] = maxOf(y - 1, bottomAt(x - 1))
+            return y
+        }
+
+        fun build(): TreeLayout {
+            place(tree.root, 0, 0, 0, 0)
+            val onPath = HashSet<Int>()
+            for (n in tree.line()) onPath.add(n.id)
+            val nodes = ArrayList<LayoutNode>()
+            val index = HashMap<Int, Int>()
+            var maxX = 0
+            var maxY = 0
+            val stack = ArrayList<MoveNode>()
+            stack.add(tree.root)
+            while (stack.isNotEmpty()) {
+                val n = stack.removeAt(stack.lastIndex)
+                val x = px[n.id] ?: continue
+                val y = py[n.id] ?: continue
+                index[n.id] = nodes.size
+                nodes.add(
+                    LayoutNode(
+                        id = n.id,
+                        x = x,
+                        y = y,
+                        parent = n.parent?.let { index[it.id] } ?: -1,
+                        number = n.number,
+                        move = n.move,
+                        trunk = n.trunk,
+                        lineColor = n.lineColor.coerceAtLeast(0),
+                        onPath = n.id in onPath,
+                        current = n === tree.cursor,
+                    ),
+                )
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+                val c = n.children
+                for (i in c.lastIndex downTo 0) stack.add(c[i])
+            }
+            return TreeLayout(nodes, maxX + 1, maxY + 1)
+        }
+
+        companion object {
+            const val COLORS = 7
+        }
     }
 
 }

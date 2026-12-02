@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,6 +35,7 @@ import com.example.ogsmini.ui.GameNav
 import com.example.ogsmini.ui.GameScreen
 import com.example.ogsmini.ui.GamesScreen
 import com.example.ogsmini.ui.LoginScreen
+import com.example.ogsmini.ui.OgsTheme
 import com.example.ogsmini.ui.WaitingScreen
 import kotlinx.coroutines.launch
 
@@ -56,7 +55,7 @@ class MainActivity : ComponentActivity() {
                 applySystemBars(dark)
                 onDispose { }
             }
-            MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+            OgsTheme(dark) {
                 val background = MaterialTheme.colorScheme.background
                 // Цвет окна под интерфейсом: чтобы не мелькал белый при смене темы и повороте экрана
                 SideEffect { window.setBackgroundDrawable(ColorDrawable(background.toArgb())) }
@@ -111,6 +110,7 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
     val create by vm.create.collectAsStateWithLifecycle()
     val waiting by vm.waiting.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
+    val slider by vm.sliderMode.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     LaunchedEffect(message) {
@@ -139,8 +139,10 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
         gesturesEnabled = screen is Screen.Games,
         username = vm.username,
         darkTheme = dark,
+        sliderMode = slider,
         onGames = { scope.launch { drawerState.close() } },
         onToggleTheme = { vm.setDarkTheme(!dark) },
+        onToggleSlider = { vm.setSliderMode(!slider) },
         onLogout = {
             scope.launch {
                 drawerState.close()
@@ -194,20 +196,23 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
                 ui = game,
                 nav = GameNav(
                     onFirst = vm::viewFirst,
+                    onBack10 = vm::viewBack10,
                     onPrev = vm::viewPrev,
                     onNext = vm::viewNext,
+                    onForward10 = vm::viewForward10,
                     onLast = vm::viewLast,
                     onSeek = vm::viewSeek,
+                    onAutoplay = vm::toggleAutoplay,
                     onLive = vm::viewLive,
-                    onToggleAnalysis = vm::toggleAnalysis,
+                    onAnalysis = vm::enterAnalysis,
+                    onTool = vm::chooseTool,
                     onAnalysisPass = vm::analysisPass,
                     onDeleteBranch = vm::deleteBranch,
-                    onSiblingPrev = vm::siblingPrev,
-                    onSiblingNext = vm::siblingNext,
                     onNode = vm::viewNode,
                     onOpenTree = vm::openTree,
                     onCloseTree = vm::closeTree,
                 ),
+                slider = slider,
                 onBack = vm::backFromGame,
                 onTap = vm::onBoardTap,
                 onConfirm = vm::confirmMove,

@@ -58,6 +58,13 @@ class WireTest {
         assertNull(s.myColor(99))
         assertTrue(s.isMyTurn(2))
         assertFalse(s.isMyTurn(1))
+        assertFalse(d.disableAnalysis) // по умолчанию анализ разрешён
+    }
+
+    @Test
+    fun analysisCanBeDisabledByTheGameSettings() {
+        val ev = Wire.parse(gamedata.replace("\"game_id\": 777,", "\"game_id\": 777, \"disable_analysis\": true,")) as Incoming.Event
+        assertTrue(Wire.parseGameData(ev.data)!!.disableAnalysis)
     }
 
     @Test

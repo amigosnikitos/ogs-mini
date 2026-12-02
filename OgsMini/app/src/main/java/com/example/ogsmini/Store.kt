@@ -78,6 +78,13 @@ class Store(context: Context) {
             e.apply()
         }
 
+    /** Листание под доской: false — кнопки «в начало, −10, +10, в конец», true — ползунок. */
+    var sliderMode: Boolean
+        get() = prefs.getBoolean("slider_mode", false)
+        set(v) {
+            prefs.edit().putBoolean("slider_mode", v).apply()
+        }
+
     val deviceId: String
         get() = read("device_id") ?: UUID.randomUUID().toString().also { write("device_id", it) }
 

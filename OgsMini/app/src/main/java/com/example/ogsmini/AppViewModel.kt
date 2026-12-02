@@ -13,6 +13,8 @@ import com.example.ogsmini.core.CreatedChallenge
 import com.example.ogsmini.core.GameSession
 import com.example.ogsmini.core.GameSummary
 import com.example.ogsmini.core.GameTree
+import com.example.ogsmini.core.Mark
+import com.example.ogsmini.core.MarkShape
 import com.example.ogsmini.core.NewChallenge
 import com.example.ogsmini.core.NodeInfo
 import com.example.ogsmini.core.PlayCheck
@@ -24,6 +26,7 @@ import com.example.ogsmini.core.SeekGraph
 import com.example.ogsmini.core.SeekMessage
 import com.example.ogsmini.core.Stone
 import com.example.ogsmini.core.Tokens
+import com.example.ogsmini.core.TreeLayout
 import com.example.ogsmini.core.Wire
 import com.example.ogsmini.net.ApiException
 import com.example.ogsmini.net.OgsApi
@@ -93,6 +96,9 @@ data class WaitingUi(
     val error: String? = null,
 )
 
+/** Инструмент режима анализа: что делает нажатие на доску. */
+enum class AnalysisTool { ALTERNATE, BLACK, WHITE, LETTERS, NUMBERS, TRIANGLE, SQUARE, CIRCLE, CROSS }
+
 /** Всё, что нужно экрану партии, одним неизменяемым снимком. */
 data class GameUi(
     val gameId: Long,
@@ -105,7 +111,9 @@ data class GameUi(
     val removed: Set<Int> = emptySet(),
     val pending: Int = -1,
     val blackName: String = "",
+    val blackRank: String = "",
     val whiteName: String = "",
+    val whiteRank: String = "",
     val blackCaptures: Int = 0,
     val whiteCaptures: Int = 0,
     val blackClock: String? = null,
@@ -116,8 +124,10 @@ data class GameUi(
     val moveCount: Int = 0,
     val status: String = "Загрузка партии…",
     val canMove: Boolean = false,
+    /** Сейчас ваш ход в партии, даже если на экране анализ или история. */
+    val yourTurn: Boolean = false,
     val canRemove: Boolean = false,
-    // --- просмотр истории партии и анализ (варианты) ---
+    // --- листание истории и анализ (варианты, пометки) ---
     /** Номер показанной позиции: сколько ходов сыграно от начала. */
     val viewMove: Int = 0,
     /** Сколько ходов в показанной линии (для ползунка). */
@@ -127,6 +137,8 @@ data class GameUi(
     /** Показана текущая позиция партии: можно ходить, видны пробный камень и отметки подсчёта. */
     val live: Boolean = true,
     val analysis: Boolean = false,
+    /** Анализ в этой партии разрешён (сайт запрещает его участникам идущей партии, если так настроено). */
+    val canAnalyze: Boolean = true,
     /** Показанная позиция лежит в варианте, а не в партии. */
     val inVariation: Boolean = false,
     val canPrev: Boolean = false,
@@ -135,13 +147,13 @@ data class GameUi(
     val hasVariations: Boolean = false,
     /** Каким цветом ляжет следующий камень в анализе. */
     val analysisColor: Stone = Stone.BLACK,
-    /** Последний ход показанной позиции: «Q10», «Пас» или пусто. */
-    val viewMoveLabel: String = "",
-    /** Продолжения показанной позиции, если их несколько (только в анализе). */
-    val choices: List<NodeInfo> = emptyList(),
-    /** Место показанного хода среди вариантов того же хода: 1..siblingCount. */
-    val siblingIndex: Int = 1,
-    val siblingCount: Int = 1,
+    val tool: AnalysisTool = AnalysisTool.ALTERNATE,
+    /** Пометки показанной позиции (только в анализе): индекс точки → пометка. */
+    val marks: Map<Int, Mark> = emptyMap(),
+    /** Схема дерева ходов (только в анализе). */
+    val layout: TreeLayout? = null,
+    /** Идёт автоход. */
+    val autoplaying: Boolean = false,
     /** Открыто окно со списком ходов и вариантов. */
     val showTree: Boolean = false,
     /** Содержимое этого окна; заполняется, только пока оно открыто. */
@@ -153,7 +165,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val REDIRECT_URI = "gobo://callback"
         private const val TAG = "OgsMini"
-        private const val VERSION = "0.5"
+        private const val VERSION = "0.6"
+        private const val AUTOPLAY_MS = 1000L
     }
 
     private val store = Store(app)
@@ -218,6 +231,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _darkTheme.value = on
     }
 
+    /** Листание под доской: false — кнопки «в начало, −10, +10, в конец», true — ползунок. */
+    private val _sliderMode = MutableStateFlow(store.sliderMode)
+    val sliderMode: StateFlow<Boolean> = _sliderMode.asStateFlow()
+
+    fun setSliderMode(on: Boolean) {
+        store.sliderMode = on
+        _sliderMode.value = on
+    }
+
     val clientId: String get() = store.clientId
     val username: String get() = store.username
 
@@ -227,6 +249,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var pending = -1
     private var awaitingMove = false
     private var treeOpen = false
+    private var tool = AnalysisTool.ALTERNATE
+    private var autoplaying = false
+    private var autoplayJob: Job? = null
     private var lastResyncMs = 0L
     private var tickJob: Job? = null
     private var moveTimeoutJob: Job? = null
@@ -349,6 +374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         socket.close()
         jwt = null
         session = null
+        stopAutoplay()
         tickJob?.cancel()
         socketReady = false
         store.clearSession()
@@ -392,6 +418,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pending = -1
         awaitingMove = false
         treeOpen = false
+        tool = AnalysisTool.ALTERNATE
+        stopAutoplay()
         go(Screen.Game(id))
         publish()
         socket.send(Wire.gameConnect(id))
@@ -409,6 +437,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (s != null) socket.send(Wire.gameDisconnect(s.gameId))
         session = null
         treeOpen = false
+        stopAutoplay()
         tickJob?.cancel()
         moveTimeoutJob?.cancel()
         _game.value = null
@@ -416,18 +445,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadGames()
     }
 
-    /** «Назад» на экране партии: сначала выход из анализа, и только следующее нажатие закрывает партию. */
+    /** «Назад» на экране партии: сначала возврат из анализа или истории к текущей позиции, и только следующее нажатие закрывает партию. */
     fun backFromGame() {
         val t = session?.tree
-        if (t != null && t.analysis) {
-            t.exitAnalysis()
-            publish()
-        } else {
-            closeGame()
-        }
+        if (t != null && !t.live) viewLive() else closeGame()
     }
 
-    // ------------------------------------------------------------------ просмотр истории и варианты
+    // ------------------------------------------------------------------ листание истории и анализ
 
     private fun withTree(block: (GameTree) -> Unit) {
         val t = session?.tree ?: return
@@ -435,25 +459,95 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         publish()
     }
 
-    fun viewFirst() = withTree { it.first() }
-    fun viewPrev() = withTree { it.prev() }
-    fun viewNext() = withTree { it.next() }
-    fun viewLast() = withTree { it.last() }
-    fun viewSeek(index: Int) = withTree { it.seek(index) }
+    /** Анализ разрешён: сайт запрещает его участникам идущей партии, если так настроено в её параметрах. */
+    private fun analysisAllowed(s: GameSession): Boolean {
+        val d = s.data ?: return false
+        return s.phase == "finished" || !(d.disableAnalysis && s.myColor(store.userId) != null)
+    }
+
+    /** Листание само включает анализ, как на сайте, — кроме подсчёта и партий с запретом анализа: там просто показывается история. */
+    private fun autoAnalysis(s: GameSession, t: GameTree) {
+        if (!t.analysis && s.phase != "stone removal" && analysisAllowed(s)) t.enterAnalysis()
+    }
+
+    private fun navigate(block: (GameTree) -> Unit) {
+        stopAutoplay()
+        val s = session ?: return
+        val t = s.tree ?: return
+        autoAnalysis(s, t)
+        block(t)
+        publish()
+    }
+
+    fun viewFirst() = navigate { it.first() }
+    fun viewBack10() = navigate { it.stepBy(-10) }
+    fun viewPrev() = navigate { it.prev() }
+    fun viewNext() = navigate { it.next() }
+    fun viewForward10() = navigate { it.stepBy(10) }
+    fun viewLast() = navigate { it.last() }
+    fun viewSeek(index: Int) = navigate { it.seek(index) }
 
     /** К текущей позиции партии; режим анализа выключается, построенные варианты остаются. */
-    fun viewLive() = withTree { it.goLive() }
+    fun viewLive() {
+        stopAutoplay()
+        tool = AnalysisTool.ALTERNATE
+        withTree { it.goLive() }
+    }
 
-    fun toggleAnalysis() = withTree { if (it.analysis) it.exitAnalysis() else it.enterAnalysis() }
+    /** Вкладка «Анализ»: включить анализ там, где сейчас стоит показ. */
+    fun enterAnalysis() {
+        stopAutoplay()
+        val s = session ?: return
+        if (!analysisAllowed(s)) {
+            say("В этой партии анализ отключён")
+            return
+        }
+        withTree { it.enterAnalysis() }
+    }
+
+    fun chooseTool(next: AnalysisTool) {
+        tool = next
+        publish()
+    }
+
     fun analysisPass() = withTree { it.pass() }
     fun deleteBranch() = withTree { it.deleteBranch() }
-    fun siblingPrev() = withTree { it.moveSibling(-1) }
-    fun siblingNext() = withTree { it.moveSibling(1) }
 
-    /** Перейти к ходу или варианту из списка; окно со списком закрывается. */
+    private fun stopAutoplay() {
+        autoplayJob?.cancel()
+        autoplayJob = null
+        autoplaying = false
+    }
+
+    /** Автоход: по ходу в секунду вперёд, пока ходы не кончатся. */
+    fun toggleAutoplay() {
+        if (autoplaying) {
+            stopAutoplay()
+            publish()
+            return
+        }
+        val s = session ?: return
+        val t = s.tree ?: return
+        autoAnalysis(s, t)
+        autoplaying = true
+        autoplayJob = viewModelScope.launch {
+            while (true) {
+                val tree = session?.tree ?: break
+                if (!tree.next()) break
+                publish()
+                if (!tree.hasNext) break
+                delay(AUTOPLAY_MS)
+            }
+            autoplaying = false
+            publish()
+        }
+        publish()
+    }
+
+    /** Перейти к ходу со схемы или из списка; окно со списком закрывается. */
     fun viewNode(id: Int) {
         treeOpen = false
-        withTree { t -> t.find(id)?.let { t.jumpTo(it) } }
+        navigate { t -> t.find(id)?.let { t.jumpTo(it) } }
     }
 
     fun openTree() {
@@ -547,14 +641,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!s.loaded) return
         val t = s.tree
         if (t != null && t.analysis) {
-            // Режим анализа: камень ложится в вариант, на сервер ничего не уходит
-            when (t.play(x, y)) {
-                PlayCheck.OK -> Unit
-                PlayCheck.OCCUPIED -> say("Эта точка занята")
-                PlayCheck.KO -> say("Здесь нельзя: ко")
-                PlayCheck.SUICIDE -> say("Здесь нельзя: самоубийство")
-                PlayCheck.OFF_BOARD -> Unit
-            }
+            // Режим анализа: всё, что делает нажатие, остаётся только у вас, на сервер ничего не уходит
+            analysisTap(t, x, y)
             publish()
             return
         }
@@ -587,6 +675,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         publish()
+    }
+
+    private fun analysisTap(t: GameTree, x: Int, y: Int) {
+        when (tool) {
+            AnalysisTool.ALTERNATE -> sayIfIllegal(t.play(x, y))
+            AnalysisTool.BLACK -> t.editStone(x, y, Stone.BLACK)
+            AnalysisTool.WHITE -> t.editStone(x, y, Stone.WHITE)
+            AnalysisTool.LETTERS -> t.toggleLabel(x, y, false)
+            AnalysisTool.NUMBERS -> t.toggleLabel(x, y, true)
+            AnalysisTool.TRIANGLE -> t.toggleShape(x, y, MarkShape.TRIANGLE)
+            AnalysisTool.SQUARE -> t.toggleShape(x, y, MarkShape.SQUARE)
+            AnalysisTool.CIRCLE -> t.toggleShape(x, y, MarkShape.CIRCLE)
+            AnalysisTool.CROSS -> t.toggleShape(x, y, MarkShape.CROSS)
+        }
+    }
+
+    private fun sayIfIllegal(check: PlayCheck) {
+        when (check) {
+            PlayCheck.OK, PlayCheck.OFF_BOARD -> Unit
+            PlayCheck.OCCUPIED -> say("Эта точка занята")
+            PlayCheck.KO -> say("Здесь нельзя: ко")
+            PlayCheck.SUICIDE -> say("Здесь нельзя: самоубийство")
+        }
     }
 
     fun confirmMove() {
@@ -978,8 +1089,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // Показана не текущая позиция партии, а история или вариант: доска берётся из дерева ходов
         val t = s.tree
         val viewing = t != null && !t.live
+        val analysis = t?.analysis ?: false
         val board = if (t != null && viewing) t.boardAt() else s.board
-        val siblings = t?.siblings() ?: emptyList()
         _game.value = GameUi(
             gameId = s.gameId,
             loaded = true,
@@ -990,8 +1101,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             lastMove = board.lastMove,
             removed = if (viewing) emptySet() else s.removed,
             pending = if (myTurn && !viewing) pending else -1,
-            blackName = label(d.black?.name, d.black?.rank),
-            whiteName = label(d.white?.name, d.white?.rank),
+            blackName = d.black?.name ?: "?",
+            blackRank = Wire.rankLabel(d.black?.rank),
+            whiteName = d.white?.name ?: "?",
+            whiteRank = Wire.rankLabel(d.white?.rank),
             blackCaptures = board.captures[0],
             whiteCaptures = board.captures[1],
             blackClock = clockText(s, Stone.BLACK, now),
@@ -1002,31 +1115,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             moveCount = s.moveCount,
             status = status,
             canMove = socketReady && myTurn && !awaitingMove && !viewing,
+            yourTurn = socketReady && myTurn,
             canRemove = socketReady && s.phase == "stone removal" && me != null && !viewing,
             viewMove = t?.cursor?.number ?: s.moveCount,
             lineLength = t?.lineLength() ?: s.moveCount,
             trunkLength = t?.trunkLength ?: s.moveCount,
             live = !viewing,
-            analysis = t?.analysis ?: false,
+            analysis = analysis,
+            canAnalyze = analysisAllowed(s),
             inVariation = t != null && !t.cursor.trunk,
             canPrev = t?.hasPrev ?: false,
             canNext = t?.hasNext ?: false,
             canDelete = t?.canDeleteBranch ?: false,
             hasVariations = t?.hasVariations() ?: false,
             analysisColor = t?.colorToPlay() ?: s.toPlay,
-            viewMoveLabel = t?.cursor?.move?.let { Coord.label(it.x, it.y, d.height) } ?: "",
-            choices = t?.branchChoices() ?: emptyList(),
-            siblingIndex = if (t != null) siblings.indexOfFirst { it === t.cursor } + 1 else 1,
-            siblingCount = siblings.size.coerceAtLeast(1),
+            tool = tool,
+            marks = if (t != null && analysis) t.marks().toMap() else emptyMap(),
+            layout = if (t != null && analysis) t.layout() else null,
+            autoplaying = autoplaying,
             showTree = treeOpen && t != null,
             outline = if (treeOpen && t != null) t.outline() else emptyList(),
         )
-    }
-
-    private fun label(name: String?, rank: Double?): String {
-        val n = name ?: "?"
-        val r = Wire.rankLabel(rank)
-        return if (r.isEmpty()) n else "$n [$r]"
     }
 
     private fun clockText(s: GameSession, color: Stone, now: Long): String? {

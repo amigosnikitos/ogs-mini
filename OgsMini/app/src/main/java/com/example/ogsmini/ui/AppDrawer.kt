@@ -60,8 +60,10 @@ fun AppDrawer(
     gesturesEnabled: Boolean,
     username: String,
     darkTheme: Boolean,
+    sliderMode: Boolean,
     onGames: () -> Unit,
     onToggleTheme: () -> Unit,
+    onToggleSlider: () -> Unit,
     onLogout: () -> Unit,
     content: @Composable () -> Unit,
 ) {
@@ -96,6 +98,13 @@ fun AppDrawer(
                     selected = false,
                     onClick = onToggleTheme,
                     badge = { Switch(checked = darkTheme, onCheckedChange = null) },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Ползунок ходов в партии") },
+                    selected = false,
+                    onClick = onToggleSlider,
+                    badge = { Switch(checked = sliderMode, onCheckedChange = null) },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
                 NavigationDrawerItem(

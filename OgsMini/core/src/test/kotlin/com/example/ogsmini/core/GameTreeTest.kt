@@ -555,5 +555,385 @@ class GameTreeTest {
         assertEquals("J1", Coord.label(8, 8, 9))
         assertEquals("T19", Coord.label(18, 0, 19))
         assertEquals("Пас", Coord.label(-1, -1, 19))
+        assertEquals(listOf("A", "H", "J", "T"), listOf(0, 7, 8, 18).map { Coord.columnLabel(it) })
+    }
+
+    // ------------------------------------------------------------------ шаг на несколько ходов
+
+    @Test
+    fun stepByWalksSeveralMovesAndStopsAtTheEnds() {
+        val t = gameTree(1 to 1, 7 to 7, 2 to 2, 6 to 6, 3 to 3, 5 to 5, 1 to 7, 7 to 1, 2 to 6, 6 to 2, 4 to 4, 4 to 2)
+        assertEquals(12, t.cursor.number)
+        t.stepBy(-10)
+        assertEquals(2, t.cursor.number)
+        t.stepBy(10)
+        assertEquals(12, t.cursor.number)
+        t.stepBy(-50)
+        assertEquals(0, t.cursor.number)
+        t.stepBy(50)
+        assertEquals(12, t.cursor.number)
+        assertTrue(t.live)
+        t.stepBy(0)
+        assertEquals(12, t.cursor.number)
+    }
+
+    // ------------------------------------------------------------------ правки позиции: чёрные и белые камни
+
+    @Test
+    fun placedStonesChangeTheBoardButNotTheTurn() {
+        val t = gameTree(2 to 2) // ход чёрных сделан, ходят белые
+        t.enterAnalysis()
+        assertTrue(t.editStone(4, 4, Stone.BLACK))
+        val edit = t.cursor
+        assertEquals(MoveKind.SETUP, edit.move!!.kind)
+        assertTrue(edit.move!!.isEdit)
+        assertFalse(edit.move!!.isPass)
+        assertFalse(edit.trunk)
+        assertEquals(2, edit.number)
+        assertEquals(Stone.BLACK, t.boardAt().get(4, 4))
+        assertEquals(2, stones(t))
+        assertEquals(Stone.WHITE, t.colorToPlay()) // очередь прежняя
+
+        assertEquals(PlayCheck.OK, t.play(5, 5))
+        assertEquals(Stone.WHITE, t.cursor.move!!.color)
+        assertEquals(MoveKind.PLAY, t.cursor.move!!.kind)
+        assertEquals(3, stones(t))
+        assertEquals(1, t.trunkLength) // партия не тронута
+    }
+
+    @Test
+    fun aStoneOfTheSameColorIsRemovedAndOfTheOtherColorReplaced() {
+        val t = gameTree(2 to 2, 6 to 6)
+        t.enterAnalysis()
+        assertTrue(t.editStone(2, 2, Stone.BLACK)) // чёрный на чёрном — убрать
+        val erase = t.cursor
+        assertEquals(MoveKind.ERASE, erase.move!!.kind)
+        assertEquals(Stone.BLACK, erase.move!!.color)
+        assertNull(t.boardAt().get(2, 2))
+        assertEquals(1, stones(t))
+
+        t.prev()
+        assertTrue(t.editStone(2, 2, Stone.WHITE)) // белый на чёрном — заменить
+        assertEquals(MoveKind.SETUP, t.cursor.move!!.kind)
+        assertEquals(Stone.WHITE, t.boardAt().get(2, 2))
+        assertEquals(2, stones(t))
+
+        t.prev()
+        assertTrue(t.editStone(2, 2, Stone.BLACK)) // та же правка, что уже есть, — переход в неё
+        assertSame(erase, t.cursor)
+        assertEquals(2, t.cursor.parent!!.children.size)
+    }
+
+    @Test
+    fun stoneEditsOnlyWorkInAnalysisAndOnTheBoard() {
+        val t = gameTree(2 to 2)
+        assertFalse(t.editStone(4, 4, Stone.BLACK)) // не анализ
+        t.enterAnalysis()
+        assertFalse(t.editStone(9, 0, Stone.BLACK)) // за доской
+        assertFalse(t.editStone(0, -1, Stone.WHITE))
+        assertFalse(t.hasVariations())
+    }
+
+    @Test
+    fun stoneEditsDoNotCountAsHandicapMoves() {
+        val t = GameTree(TreeSetup(9, handicap = 3, freeHandicap = true))
+        t.enterAnalysis()
+        assertEquals(PlayCheck.OK, t.play(0, 0)) // 1-й камень форы
+        assertTrue(t.editStone(5, 5, Stone.WHITE)) // правка не считается ходом
+        assertEquals(Stone.BLACK, t.colorToPlay())
+        assertEquals(PlayCheck.OK, t.play(1, 1)) // 2-й
+        assertEquals(Stone.BLACK, t.cursor.move!!.color)
+        assertEquals(Stone.BLACK, t.colorToPlay()) // и 3-й тоже чёрные
+        assertEquals(PlayCheck.OK, t.play(2, 2))
+        assertEquals(Stone.WHITE, t.colorToPlay())
+        assertEquals(4, t.cursor.number) // но в дереве это четвёртый узел: правка тоже узел
+        assertEquals(4, stones(t)) // 3 чёрных и 1 белый
+    }
+
+    @Test
+    fun anEditedPointDoesNotBlockAPlayAtTheSamePlace() {
+        val t = gameTree(2 to 2)
+        t.enterAnalysis()
+        t.editStone(4, 4, Stone.WHITE)
+        t.prev()
+        assertEquals(PlayCheck.OK, t.play(4, 4)) // ход, а не правка, — отдельная ветка
+        assertEquals(MoveKind.PLAY, t.cursor.move!!.kind)
+        assertEquals(2, t.cursor.parent!!.children.size) // правка и ход
+    }
+
+    @Test
+    fun aStoneEditForgetsTheKo() {
+        val ko = GameTree(
+            TreeSetup(
+                5,
+                black = listOf(1 to 0, 0 to 1, 2 to 1, 1 to 2),
+                white = listOf(2 to 0, 3 to 1, 2 to 2),
+                initialPlayer = Stone.WHITE,
+            ),
+        )
+        ko.enterAnalysis()
+        assertEquals(PlayCheck.OK, ko.play(1, 1)) // белые берут ко
+        assertEquals(PlayCheck.KO, ko.play(2, 1)) // сразу вернуть нельзя
+        assertTrue(ko.editStone(4, 4, Stone.BLACK)) // правка позиции сбрасывает ко
+        assertEquals(PlayCheck.OK, ko.play(2, 1))
+    }
+
+    // ------------------------------------------------------------------ пометки
+
+    private fun idx(x: Int, y: Int, w: Int = 9) = y * w + x
+
+    @Test
+    fun shapeMarksToggleAndReplaceEachOther() {
+        val t = gameTree(2 to 2)
+        t.enterAnalysis()
+        assertTrue(t.toggleShape(3, 3, MarkShape.TRIANGLE))
+        assertEquals(Mark(shape = MarkShape.TRIANGLE), t.marks()[idx(3, 3)])
+        assertTrue(t.toggleShape(3, 3, MarkShape.SQUARE)) // другая фигура заменяет
+        assertEquals(Mark(shape = MarkShape.SQUARE), t.marks()[idx(3, 3)])
+        assertTrue(t.toggleShape(3, 3, MarkShape.SQUARE)) // та же фигура снимает
+        assertTrue(t.marks().isEmpty())
+    }
+
+    @Test
+    fun labelsTakeTheNextFreeLetterOrNumber() {
+        val t = gameTree(2 to 2)
+        t.enterAnalysis()
+        t.toggleLabel(0, 0, numbers = false)
+        t.toggleLabel(1, 0, numbers = false)
+        t.toggleLabel(2, 0, numbers = false)
+        assertEquals(listOf("A", "B", "C"), listOf(0, 1, 2).map { t.marks()[idx(it, 0)]!!.label })
+        t.toggleLabel(1, 0, numbers = false) // нажатие на подписанную точку убирает подпись
+        assertNull(t.marks()[idx(1, 0)])
+        t.toggleLabel(5, 5, numbers = false) // и освободившаяся буква выдаётся первой
+        assertEquals("B", t.marks()[idx(5, 5)]!!.label)
+
+        t.toggleLabel(0, 1, numbers = true)
+        t.toggleLabel(1, 1, numbers = true)
+        assertEquals(listOf("1", "2"), listOf(0, 1).map { t.marks()[idx(it, 1)]!!.label })
+
+        t.toggleShape(0, 1, MarkShape.CROSS) // фигура на подписанной точке заменяет подпись
+        assertEquals(Mark(shape = MarkShape.CROSS), t.marks()[idx(0, 1)])
+        t.toggleLabel(0, 1, numbers = true) // подпись на фигуре — заменяет фигуру; свободное число — 1
+        assertEquals(Mark(label = "1"), t.marks()[idx(0, 1)])
+    }
+
+    @Test
+    fun lettersContinueAfterZ() {
+        val t = GameTree(TreeSetup(9))
+        t.enterAnalysis()
+        val labels = ArrayList<String>()
+        for (i in 0 until 28) {
+            t.toggleLabel(i % 9, i / 9, numbers = false)
+            labels.add(t.marks()[idx(i % 9, i / 9)]!!.label)
+        }
+        assertEquals("A", labels[0])
+        assertEquals("Z", labels[25])
+        assertEquals("AA", labels[26])
+        assertEquals("AB", labels[27])
+    }
+
+    @Test
+    fun marksBelongToThePositionTheyWereMadeIn() {
+        val t = gameTree(2 to 2, 6 to 6)
+        t.enterAnalysis()
+        t.toggleShape(4, 4, MarkShape.CIRCLE)
+        val here = t.cursor
+        t.prev()
+        assertTrue(t.marks().isEmpty())
+        assertEquals(1, t.marks(here).size)
+        t.next()
+        assertEquals(1, t.marks().size)
+    }
+
+    @Test
+    fun marksOnlyWorkInAnalysisAndOnTheBoard() {
+        val t = gameTree(2 to 2)
+        assertFalse(t.toggleShape(3, 3, MarkShape.CROSS))
+        assertFalse(t.toggleLabel(3, 3, numbers = false))
+        assertTrue(t.marks().isEmpty())
+        t.enterAnalysis()
+        assertFalse(t.toggleShape(9, 3, MarkShape.CROSS))
+        assertFalse(t.toggleLabel(3, -1, numbers = true))
+        assertTrue(t.marks().isEmpty())
+    }
+
+    @Test
+    fun deletingABranchDeletesItsMarks() {
+        val t = gameTree(2 to 2)
+        t.enterAnalysis()
+        t.play(4, 4)
+        t.toggleShape(1, 1, MarkShape.SQUARE)
+        val branch = t.cursor
+        t.deleteBranch()
+        assertNull(t.find(branch.id))
+        assertTrue(t.marks().isEmpty())
+    }
+
+    // ------------------------------------------------------------------ схема дерева
+
+    private fun cell(l: TreeLayout, n: MoveNode): Pair<Int, Int> {
+        val ln = l.nodes.first { it.id == n.id }
+        return ln.x to ln.y
+    }
+
+    /** Основная линия из четырёх ходов; курсор — на ходе [at]; включён анализ. */
+    private fun fourMoves(at: Int): GameTree {
+        val t = gameTree(2 to 2, 6 to 6, 4 to 4, 5 to 5)
+        t.enterAnalysis()
+        t.seek(at)
+        return t
+    }
+
+    @Test
+    fun layoutOfAPlainGameIsOneRow() {
+        val t = gameTree(2 to 2, 6 to 6, 4 to 4)
+        val l = t.layout()
+        assertEquals(4, l.nodes.size)
+        assertEquals(4, l.columns)
+        assertEquals(1, l.rows)
+        assertEquals(listOf(0, 1, 2, 3), l.nodes.map { it.x })
+        assertTrue(l.nodes.all { it.y == 0 && it.trunk && it.onPath })
+        assertEquals(listOf(-1, 0, 1, 2), l.nodes.map { it.parent })
+        assertEquals(listOf(false, false, false, true), l.nodes.map { it.current })
+        assertNull(l.nodes[0].move) // корень — начальная позиция
+        assertEquals(Stone.BLACK, l.nodes[1].move!!.color)
+    }
+
+    @Test
+    fun aVariationDropsToTheRowBelowTheGameLine() {
+        // A: ходы партии 1..4, вариант V1 от хода 2, у него продолжение V2
+        val t = fourMoves(2)
+        val n = t.line() // корень, 1, 2, 3, 4
+        t.play(1, 1)
+        val v1 = t.cursor
+        t.play(1, 2)
+        val v2 = t.cursor
+        val l = t.layout()
+        assertEquals(listOf(1 to 0, 2 to 0, 3 to 0, 4 to 0), n.drop(1).map { cell(l, it) })
+        assertEquals(3 to 1, cell(l, v1))
+        assertEquals(4 to 1, cell(l, v2))
+        assertEquals(5, l.columns)
+        assertEquals(2, l.rows)
+        // линия ветки идёт от хода 2
+        assertEquals(l.nodes.indexOfFirst { it.id == n[2].id }, l.nodes.first { it.id == v1.id }.parent)
+    }
+
+    @Test
+    fun severalVariationsOfOneMoveStackDown() {
+        // B: два варианта от хода 2 — в одном столбце, один под другим
+        val t = fourMoves(2)
+        t.play(1, 1)
+        val v1 = t.cursor
+        t.prev()
+        t.play(1, 2)
+        val w1 = t.cursor
+        val l = t.layout()
+        assertEquals(3 to 1, cell(l, v1))
+        assertEquals(3 to 2, cell(l, w1))
+        assertEquals(3, l.rows)
+    }
+
+    @Test
+    fun aVariationNeverLandsOnACellThatIsTakenByAnother() {
+        // C: вариант U1 от хода 3 уже стоит в клетке (4,1); вариант V1 от хода 2 с продолжением V2 обходит его
+        val t = fourMoves(3)
+        t.play(1, 1)
+        val u1 = t.cursor
+        t.seek(2)
+        t.play(1, 2)
+        val v1 = t.cursor
+        t.play(1, 3)
+        val v2 = t.cursor
+        val l = t.layout()
+        assertEquals(4 to 1, cell(l, u1))
+        assertEquals(3 to 1, cell(l, v1))
+        assertEquals(4 to 2, cell(l, v2))
+    }
+
+    @Test
+    fun aLongerVariationStepsAroundAShorterOneToTheRight() {
+        // D: у хода 3 вариант U1 в (4,1); у хода 1 цепочка A1, A2, A3 — последняя уходит на строку ниже
+        val t = fourMoves(3)
+        t.play(1, 1)
+        val u1 = t.cursor
+        t.seek(1)
+        t.play(7, 7)
+        val a1 = t.cursor
+        t.play(7, 6)
+        val a2 = t.cursor
+        t.play(7, 5)
+        val a3 = t.cursor
+        val l = t.layout()
+        assertEquals(4 to 1, cell(l, u1))
+        assertEquals(2 to 1, cell(l, a1))
+        assertEquals(3 to 1, cell(l, a2))
+        assertEquals(4 to 2, cell(l, a3))
+    }
+
+    @Test
+    fun branchLineColorsKeepTheFamilyAndDifferBetweenSiblings() {
+        val t = fourMoves(2)
+        val n2 = t.cursor
+        t.play(1, 1)
+        val v1 = t.cursor
+        t.play(1, 2)
+        val v2 = t.cursor
+        t.jumpTo(n2) // возвращаемся к ходу 2 и делаем второй вариант
+        t.play(2, 1)
+        val w1 = t.cursor
+        val l = t.layout()
+        val color = { n: MoveNode -> l.nodes.first { it.id == n.id }.lineColor }
+        assertTrue(l.nodes.all { it.lineColor in 0..6 })
+        assertEquals(color(v1), color(v2)) // продолжение ветки — тот же цвет
+        assertTrue(color(v1) != color(w1)) // соседние ветки различаются
+        val again = t.layout()
+        assertSame(l, again) // кэш
+        t.prev()
+        val after = t.layout()
+        assertTrue(after !== l)
+        assertEquals(color(v1), after.nodes.first { it.id == v1.id }.lineColor) // цвета устойчивы
+    }
+
+    @Test
+    fun layoutMarksTheShownLineAndTheCurrentNode() {
+        val t = fourMoves(2)
+        t.play(1, 1)
+        val v1 = t.cursor
+        val l = t.layout()
+        val onPath = l.nodes.filter { it.onPath }.map { it.id }.toSet()
+        assertEquals(t.line().map { it.id }.toSet(), onPath)
+        assertEquals(4, onPath.size) // корень, 1, 2 и вариант; ходы партии 3 и 4 — не на линии
+        assertEquals(listOf(v1.id), l.nodes.filter { it.current }.map { it.id })
+    }
+
+    @Test
+    fun layoutStaysConsistentOnABigMessyTree() {
+        val t = gameTree(1 to 1, 7 to 7, 2 to 2, 6 to 6, 3 to 3, 5 to 5, 1 to 7, 7 to 1, 2 to 6, 6 to 2)
+        t.enterAnalysis()
+        var seed = 12345
+        fun rnd(n: Int): Int {
+            seed = (seed * 1103515245 + 12345) and 0x7fffffff
+            return (seed shr 8) % n
+        }
+        repeat(40) {
+            t.seek(rnd(t.lineLength() + 1))
+            repeat(1 + rnd(4)) { t.play(rnd(9), 8 - rnd(3)) }
+            if (rnd(7) == 0) t.deleteBranch()
+        }
+        val l = t.layout()
+        assertTrue("вариантов должно быть заметно больше десяти", l.nodes.size > 20)
+        val seen = HashSet<Pair<Int, Int>>()
+        for ((i, n) in l.nodes.withIndex()) {
+            assertTrue("клетка ${n.x},${n.y} занята дважды", seen.add(n.x to n.y))
+            assertEquals(n.number, n.x) // столбец — номер хода
+            if (n.trunk) assertEquals(0, n.y) else assertTrue(n.y >= 1) // строка 0 — только основная линия
+            if (n.parent >= 0) {
+                assertTrue(n.parent < i)
+                val p = l.nodes[n.parent]
+                assertEquals(n.x - 1, p.x)
+                assertTrue("ветка выше родителя", n.y >= p.y)
+            }
+        }
+        assertEquals(1, l.nodes.count { it.current })
     }
 }
