@@ -50,7 +50,7 @@ fun MenuButton(onClick: () -> Unit) {
 }
 
 /**
- * Боковое меню: список разделов, переключатель темы и «Выйти».
+ * Боковое меню: разделы («Мои партии», «Джосеки»), переключатель темы и «Выйти».
  * Свайпом от левого края его можно открыть только там, где [gesturesEnabled] (на главном экране),
  * чтобы не мешать доске в партии.
  */
@@ -61,7 +61,9 @@ fun AppDrawer(
     username: String,
     darkTheme: Boolean,
     sliderMode: Boolean,
+    josekiSelected: Boolean,
     onGames: () -> Unit,
+    onJoseki: () -> Unit,
     onToggleTheme: () -> Unit,
     onToggleSlider: () -> Unit,
     onLogout: () -> Unit,
@@ -86,8 +88,14 @@ fun AppDrawer(
                 Spacer(Modifier.height(12.dp))
                 NavigationDrawerItem(
                     label = { Text("Мои партии") },
-                    selected = true,
+                    selected = !josekiSelected,
                     onClick = onGames,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Джосеки") },
+                    selected = josekiSelected,
+                    onClick = onJoseki,
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
                 Spacer(Modifier.height(12.dp))

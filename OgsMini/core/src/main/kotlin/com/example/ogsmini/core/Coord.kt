@@ -30,6 +30,16 @@ object Coord {
         return "${columnLabel(x)}${height - y}"
     }
 
+    /** Обратное к [label]: «Q16» → (15, 3) на доске высотой [height] и шириной [width]. Для всего остального (пас, мусор) — null. */
+    fun parseLabel(text: String, height: Int, width: Int = height): Pair<Int, Int>? {
+        val s = text.trim()
+        if (s.length < 2) return null
+        val col = BOARD_COLUMNS.indexOf(s[0].uppercaseChar())
+        val row = s.substring(1).toIntOrNull() ?: return null
+        if (col < 0 || col >= width || row < 1 || row > height) return null
+        return Pair(col, height - row)
+    }
+
     /** Строка вида "aabbcc" → список точек. Нераспознанные пары пропускаются. */
     fun decodeAll(s: String): List<Pair<Int, Int>> {
         val out = ArrayList<Pair<Int, Int>>()

@@ -34,6 +34,8 @@ import com.example.ogsmini.ui.CreateChallengeScreen
 import com.example.ogsmini.ui.GameNav
 import com.example.ogsmini.ui.GameScreen
 import com.example.ogsmini.ui.GamesScreen
+import com.example.ogsmini.ui.JosekiNav
+import com.example.ogsmini.ui.JosekiScreen
 import com.example.ogsmini.ui.LoginScreen
 import com.example.ogsmini.ui.OgsTheme
 import com.example.ogsmini.ui.WaitingScreen
@@ -111,6 +113,7 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
     val waiting by vm.waiting.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
     val slider by vm.sliderMode.collectAsStateWithLifecycle()
+    val joseki by vm.joseki.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     LaunchedEffect(message) {
@@ -129,6 +132,7 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
     BackHandler(enabled = screen is Screen.Challenges) { vm.closeChallenges() }
     BackHandler(enabled = screen is Screen.CreateChallenge) { vm.backFromCreate() }
     BackHandler(enabled = screen is Screen.Waiting) { vm.cancelWaiting() }
+    BackHandler(enabled = screen is Screen.Joseki) { vm.josekiStepBack() }
     // Последним: он главнее остальных, пока меню открыто, «назад» закрывает именно его
     BackHandler(enabled = drawerState.currentValue == DrawerValue.Open) {
         scope.launch { drawerState.close() }
@@ -140,7 +144,15 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
         username = vm.username,
         darkTheme = dark,
         sliderMode = slider,
-        onGames = { scope.launch { drawerState.close() } },
+        josekiSelected = screen is Screen.Joseki,
+        onGames = {
+            if (screen is Screen.Joseki) vm.closeJoseki()
+            scope.launch { drawerState.close() }
+        },
+        onJoseki = {
+            vm.openJoseki()
+            scope.launch { drawerState.close() }
+        },
         onToggleTheme = { vm.setDarkTheme(!dark) },
         onToggleSlider = { vm.setSliderMode(!slider) },
         onLogout = {
@@ -190,6 +202,22 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
             is Screen.Waiting -> WaitingScreen(
                 state = waiting,
                 onCancel = vm::cancelWaiting,
+            )
+
+            is Screen.Joseki -> JosekiScreen(
+                state = joseki,
+                nav = JosekiNav(
+                    onMenu = { scope.launch { drawerState.open() } },
+                    onSource = vm::setJosekiSource,
+                    onTap = vm::josekiTap,
+                    onChild = vm::josekiPlay,
+                    onBack = vm::josekiStepBack,
+                    onReset = vm::josekiReset,
+                    onRetry = vm::josekiRetry,
+                    onToggleNumbers = vm::toggleJosekiNumbers,
+                    onToggleFull = vm::toggleJosekiFullBoard,
+                    onOpenSite = openUrl,
+                ),
             )
 
             is Screen.Game -> GameScreen(

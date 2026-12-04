@@ -13,6 +13,12 @@ import com.example.ogsmini.core.CreatedChallenge
 import com.example.ogsmini.core.GameSession
 import com.example.ogsmini.core.GameSummary
 import com.example.ogsmini.core.GameTree
+import com.example.ogsmini.core.Joseki
+import com.example.ogsmini.core.JosekiChild
+import com.example.ogsmini.core.JosekiPath
+import com.example.ogsmini.core.JosekiPosition
+import com.example.ogsmini.core.JosekiSource
+import com.example.ogsmini.core.JosekiViewport
 import com.example.ogsmini.core.Mark
 import com.example.ogsmini.core.MarkShape
 import com.example.ogsmini.core.NewChallenge
@@ -29,8 +35,10 @@ import com.example.ogsmini.core.Tokens
 import com.example.ogsmini.core.TreeLayout
 import com.example.ogsmini.core.Wire
 import com.example.ogsmini.net.ApiException
+import com.example.ogsmini.net.JosekiApi
 import com.example.ogsmini.net.OgsApi
 import com.example.ogsmini.net.OgsSocket
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,6 +58,7 @@ sealed interface Screen {
     data object Challenges : Screen
     data object CreateChallenge : Screen
     data object Waiting : Screen
+    data object Joseki : Screen
 }
 
 data class LoginUi(val busy: Boolean = false, val error: String? = null)
@@ -97,6 +106,20 @@ data class WaitingUi(
 )
 
 /** Инструмент режима анализа: что делает нажатие на доску. */
+/** Раздел «Джосеки»: путь по позициям выбранной базы и всё, что нужно для рисования доски и описания. */
+data class JosekiUi(
+    val source: JosekiSource = JosekiSource.OGS,
+    val path: JosekiPath? = null,
+    val position: JosekiPosition? = null,
+    /** Сколько линий доски показано: угол с запасом или вся доска (19). */
+    val lines: Int = Joseki.DEFAULT_LINES,
+    /** Грузится корень базы или позиция, в которую только что перешли. */
+    val loading: Boolean = false,
+    val error: String? = null,
+    val showNumbers: Boolean = true,
+    val fullBoard: Boolean = false,
+)
+
 enum class AnalysisTool { ALTERNATE, BLACK, WHITE, LETTERS, NUMBERS, TRIANGLE, SQUARE, CIRCLE, CROSS }
 
 /** Всё, что нужно экрану партии, одним неизменяемым снимком. */
@@ -165,7 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val REDIRECT_URI = "gobo://callback"
         private const val TAG = "OgsMini"
-        private const val VERSION = "0.6"
+        private const val VERSION = "0.7"
         private const val AUTOPLAY_MS = 1000L
     }
 
@@ -263,6 +286,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var waitingStartedMs = 0L
     private var lastGamesLoadMs = 0L
     private var createFromGames = false
+
+    private val josekiApi = JosekiApi(http, app.cacheDir)
+    private val josekiPaths = HashMap<JosekiSource, JosekiPath>()
+    private var josekiSource: JosekiSource =
+        JosekiSource.values().firstOrNull { it.name == store.josekiSource } ?: JosekiSource.OGS
+    private var josekiNumbers = store.josekiNumbers
+    private var josekiFull = store.josekiFullBoard
+    private var josekiLines = Joseki.DEFAULT_LINES
+    private var josekiError: String? = null
+    private var josekiJob: Job? = null
+    private val _joseki = MutableStateFlow(
+        JosekiUi(source = josekiSource, showNumbers = josekiNumbers, fullBoard = josekiFull)
+    )
+    val joseki: StateFlow<JosekiUi> = _joseki.asStateFlow()
 
     init {
         if (store.accessToken != null) bootstrap()
@@ -748,6 +785,157 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (s.phase != "stone removal" || s.myColor(store.userId) == null) return
         socket.send(Wire.removedAccept(s.gameId, s.removedRaw))
         say("Вы приняли результат подсчёта")
+    }
+
+    // ------------------------------------------------------------------ джосеки
+
+    fun openJoseki() {
+        go(Screen.Joseki)
+        ensureJosekiLoaded()
+        publishJoseki()
+    }
+
+    fun closeJoseki() {
+        josekiJob?.cancel()
+        go(Screen.Games)
+    }
+
+    /** «Назад» на экране джосеки: на ход назад, а из начальной позиции — выход в «Мои партии». */
+    fun josekiStepBack() {
+        val path = josekiPaths[josekiSource]
+        if (path == null || !path.canBack) {
+            closeJoseki()
+            return
+        }
+        josekiJob?.cancel()
+        josekiError = null
+        josekiPaths[josekiSource] = path.back()
+        publishJoseki()
+    }
+
+    fun josekiReset() {
+        val path = josekiPaths[josekiSource] ?: return
+        josekiJob?.cancel()
+        josekiError = null
+        josekiLines = Joseki.DEFAULT_LINES
+        josekiPaths[josekiSource] = path.reset()
+        publishJoseki()
+    }
+
+    fun setJosekiSource(source: JosekiSource) {
+        if (source == josekiSource) return
+        josekiJob?.cancel()
+        josekiSource = source
+        store.josekiSource = source.name
+        josekiError = null
+        josekiLines = Joseki.DEFAULT_LINES
+        ensureJosekiLoaded()
+        publishJoseki()
+    }
+
+    /** Нажатие на доску: если в этой точке есть ход из базы, играем его. */
+    fun josekiTap(x: Int, y: Int) {
+        val child = josekiPaths[josekiSource]?.childAt(x, y) ?: return
+        josekiPlay(child)
+    }
+
+    /** Сыграть ход из базы. Камень появляется сразу, подробности позиции догружаются. */
+    fun josekiPlay(child: JosekiChild) {
+        val source = josekiSource
+        val path = josekiPaths[source] ?: return
+        // пока текущая позиция не загружена, ходов из неё ещё нет
+        if (!path.current.loaded) return
+        if (path.current.children.none { it.id == child.id }) return
+        josekiJob?.cancel()
+        josekiError = null
+        josekiPaths[source] = path.push(Joseki.stub(source, child))
+        publishJoseki()
+        fetchJosekiNode(source, child.id)
+    }
+
+    fun josekiRetry() {
+        josekiError = null
+        ensureJosekiLoaded()
+        publishJoseki()
+    }
+
+    fun toggleJosekiNumbers() {
+        josekiNumbers = !josekiNumbers
+        store.josekiNumbers = josekiNumbers
+        publishJoseki()
+    }
+
+    fun toggleJosekiFullBoard() {
+        josekiFull = !josekiFull
+        store.josekiFullBoard = josekiFull
+        publishJoseki()
+    }
+
+    /** Догружает то, чего не хватает: корень базы или позицию, в которую перешли, но ещё не получили. */
+    private fun ensureJosekiLoaded() {
+        val source = josekiSource
+        val path = josekiPaths[source]
+        if (path == null) {
+            loadJosekiRoot(source)
+        } else if (!path.current.loaded) {
+            fetchJosekiNode(source, path.current.id)
+        }
+    }
+
+    private fun loadJosekiRoot(source: JosekiSource) {
+        josekiJob?.cancel()
+        josekiJob = viewModelScope.launch {
+            try {
+                val root = withContext(Dispatchers.IO) { josekiApi.load(source, Joseki.rootId(source)) }
+                josekiPaths[source] = JosekiPath.start(root)
+                josekiError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                josekiError = errorText(e)
+            }
+            publishJoseki()
+        }
+    }
+
+    private fun fetchJosekiNode(source: JosekiSource, id: String) {
+        josekiJob?.cancel()
+        josekiJob = viewModelScope.launch {
+            try {
+                val node = withContext(Dispatchers.IO) { josekiApi.load(source, id) }
+                val path = josekiPaths[source]
+                if (path != null && path.current.id == id) josekiPaths[source] = path.replaceCurrent(node)
+                josekiError = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                josekiError = errorText(e)
+            }
+            publishJoseki()
+        }
+    }
+
+    private fun publishJoseki() {
+        val path = josekiPaths[josekiSource]
+        var position: JosekiPosition? = null
+        var lines = Joseki.DEFAULT_LINES
+        if (path != null) {
+            val pos = path.position()
+            position = pos
+            // Размер окна не уменьшается, пока идёшь по линии: доска не прыгает. «В начало» возвращает его к обычному.
+            lines = JosekiViewport.lines(pos, path.current, josekiFull, josekiLines)
+            if (!josekiFull) josekiLines = lines
+        }
+        _joseki.value = JosekiUi(
+            source = josekiSource,
+            path = path,
+            position = position,
+            lines = lines,
+            loading = josekiError == null && (path == null || !path.current.loaded),
+            error = josekiError,
+            showNumbers = josekiNumbers,
+            fullBoard = josekiFull,
+        )
     }
 
     // ------------------------------------------------------------------ вызовы

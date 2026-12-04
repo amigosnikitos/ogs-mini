@@ -85,6 +85,25 @@ class Store(context: Context) {
             prefs.edit().putBoolean("slider_mode", v).apply()
         }
 
+    /** Раздел «Джосеки»: последний выбранный источник (имя из JosekiSource). */
+    var josekiSource: String
+        get() = read("joseki_source").orEmpty()
+        set(v) = write("joseki_source", v)
+
+    /** Номера ходов на камнях в разделе «Джосеки». */
+    var josekiNumbers: Boolean
+        get() = prefs.getBoolean("joseki_numbers", true)
+        set(v) {
+            prefs.edit().putBoolean("joseki_numbers", v).apply()
+        }
+
+    /** В разделе «Джосеки» показывать всю доску, а не угол. */
+    var josekiFullBoard: Boolean
+        get() = prefs.getBoolean("joseki_full", false)
+        set(v) {
+            prefs.edit().putBoolean("joseki_full", v).apply()
+        }
+
     val deviceId: String
         get() = read("device_id") ?: UUID.randomUUID().toString().also { write("device_id", it) }
 
