@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ogsmini.core.Auth
 import com.example.ogsmini.core.ChallengeFilter
 import com.example.ogsmini.core.ChallengeRow
 import com.example.ogsmini.core.ChallengeWire
@@ -38,6 +39,8 @@ import com.example.ogsmini.net.ApiException
 import com.example.ogsmini.net.JosekiApi
 import com.example.ogsmini.net.OgsApi
 import com.example.ogsmini.net.OgsSocket
+import com.example.ogsmini.net.TokenInterceptor
+import com.example.ogsmini.net.TokenManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -188,7 +191,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val REDIRECT_URI = "gobo://callback"
         private const val TAG = "OgsMini"
-        private const val VERSION = "0.7"
+        const val VERSION = "0.8"
         private const val AUTOPLAY_MS = 1000L
     }
 
@@ -198,7 +201,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .readTimeout(30, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
         .build()
-    private val api = OgsApi(http)
+    // Вход и продление идут через authApi (без перехватчика); остальные запросы — через api: он сам продлевает токен
+    private val authApi = OgsApi(http)
+    private val tokenManager = TokenManager(store) { clientId, refresh -> authApi.refresh(clientId, refresh) }
+    private val api = OgsApi(http.newBuilder().addInterceptor(TokenInterceptor(store, tokenManager)).build())
     private val socket = OgsSocket(http, object : OgsSocket.Listener {
         override fun onReady() {
             viewModelScope.launch { handleReady() }
@@ -263,7 +269,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _sliderMode.value = on
     }
 
-    val clientId: String get() = store.clientId
+    /** Свой Client ID из «Дополнительно» на экране входа; пусто — используется встроенный. */
+    val customClientId: String get() = store.customClientId
     val username: String get() = store.username
 
     private var jwt: String? = null
@@ -315,15 +322,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------------ вход
 
-    fun saveClientId(id: String) {
-        store.clientId = id
-    }
-
-    /** Возвращает адрес для открытия в браузере или null (тогда ошибка уже показана). */
-    fun beginBrowserLogin(clientId: String): String? {
-        store.clientId = clientId
+    /**
+     * Возвращает адрес для открытия в браузере или null (тогда ошибка уже показана).
+     * [customClientId] — свой Client ID из «Дополнительно»; пусто — берётся встроенный.
+     */
+    fun beginBrowserLogin(customClientId: String): String? {
+        store.customClientId = customClientId
         if (store.clientId.isEmpty()) {
-            _login.value = LoginUi(error = "Укажите Client ID приложения (см. README)")
+            _login.value = LoginUi(error = "В этой сборке нет Client ID: укажите его в «Дополнительно» (см. README)")
             return null
         }
         val verifier = Pkce.randomToken()
@@ -349,16 +355,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         store.pkceVerifier = null
         store.pkceState = null
-        runLogin { api.exchangeCode(store.clientId, code, verifier, REDIRECT_URI) }
+        runLogin { authApi.exchangeCode(store.clientId, code, verifier, REDIRECT_URI) }
     }
 
-    fun passwordLogin(clientId: String, username: String, password: String) {
-        store.clientId = clientId
+    /** Запасной вход по паролю; [customClientId] — свой Client ID из «Дополнительно», пусто — встроенный. */
+    fun passwordLogin(customClientId: String, username: String, password: String) {
+        store.customClientId = customClientId
         if (store.clientId.isEmpty() || username.isBlank() || password.isEmpty()) {
-            _login.value = LoginUi(error = "Заполните Client ID, имя пользователя и пароль")
+            _login.value = LoginUi(error = "Заполните имя пользователя и пароль")
             return
         }
-        runLogin { api.passwordLogin(store.clientId, username.trim(), password) }
+        runLogin { authApi.passwordLogin(store.clientId, username.trim(), password) }
     }
 
     private fun runLogin(getTokens: () -> Tokens) {
@@ -367,7 +374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val cfg = withContext(Dispatchers.IO) {
                     val tokens = getTokens()
-                    store.accessToken = tokens.access
+                    store.saveTokens(tokens, System.currentTimeMillis())
                     api.config(tokens.access)
                 }
                 store.userId = cfg.userId
@@ -385,12 +392,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * При запуске заранее продлеваем вход, если до конца срока меньше недели. Не вышло (нет сети и т. п.) — не беда:
+     * вход продлится сам при следующем запросе, когда сервер скажет, что токен просрочен.
+     */
+    private fun renewEarly() {
+        if (store.refreshToken == null) return
+        if (!Auth.shouldRenewEarly(store.tokenExpiresAtMs, System.currentTimeMillis())) return
+        try {
+            tokenManager.renew(store.accessToken)
+        } catch (e: Exception) {
+            Log.w(TAG, "Не удалось продлить вход заранее: ${e.message}")
+        }
+    }
+
     /** Токен уже есть (запуск приложения): получаем JWT для сокета и список партий. */
     private fun bootstrap() {
         val token = store.accessToken ?: return
         viewModelScope.launch {
             try {
-                val cfg = withContext(Dispatchers.IO) { api.config(token) }
+                val cfg = withContext(Dispatchers.IO) {
+                    renewEarly()
+                    api.config(store.accessToken ?: token)
+                }
                 store.userId = cfg.userId
                 store.username = cfg.username
                 store.userRank = cfg.rank

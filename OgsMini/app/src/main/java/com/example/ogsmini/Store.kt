@@ -1,7 +1,9 @@
 package com.example.ogsmini
 
 import android.content.Context
+import com.example.ogsmini.core.Auth
 import com.example.ogsmini.core.ChallengeFilter
+import com.example.ogsmini.core.Tokens
 import java.util.UUID
 
 /** Настройки и токены в SharedPreferences (резервное копирование отключено в манифесте). */
@@ -16,13 +18,51 @@ class Store(context: Context) {
         e.apply()
     }
 
-    var clientId: String
-        get() = read("client_id").orEmpty()
-        set(v) = write("client_id", v.trim())
+    /** Свой Client ID, введённый в «Дополнительно». Пусто — работает встроенный (AppConfig.CLIENT_ID). */
+    var customClientId: String
+        get() = Auth.ownClientId(read("client_id").orEmpty(), AppConfig.CLIENT_ID)
+        set(v) = write("client_id", Auth.ownClientId(v, AppConfig.CLIENT_ID))
+
+    /** Client ID, с которым приложение входит на OGS: свой, если задан, иначе встроенный. */
+    val clientId: String
+        get() = Auth.effectiveClientId(customClientId, AppConfig.CLIENT_ID)
 
     var accessToken: String?
         get() = read("access_token")
         set(v) = write("access_token", v)
+
+    /** Токен для продления входа: выдаётся вместе с токеном доступа и позволяет получить новый без пароля. */
+    var refreshToken: String?
+        get() = read("refresh_token")
+        set(v) = write("refresh_token", v)
+
+    /** Когда токен доступа перестанет действовать (мс, как System.currentTimeMillis); 0 — неизвестно. */
+    var tokenExpiresAtMs: Long
+        get() = prefs.getLong("token_expires_at", 0L)
+        set(v) {
+            prefs.edit().putLong("token_expires_at", v).apply()
+        }
+
+    /** Когда токены сохранены в последний раз (мс); 0 — неизвестно. */
+    var tokenSavedAtMs: Long
+        get() = prefs.getLong("token_saved_at", 0L)
+        set(v) {
+            prefs.edit().putLong("token_saved_at", v).apply()
+        }
+
+    /**
+     * Сохраняет всю тройку разом: токен доступа, токен продления (если сервер новый не прислал, остаётся прежний)
+     * и срок действия. Запись синхронная: при продлении сервер отзывает старый refresh-токен, и новый нельзя потерять.
+     */
+    fun saveTokens(t: Tokens, nowMs: Long) {
+        val keepRefresh = t.refresh ?: refreshToken
+        val e = prefs.edit()
+        e.putString("access_token", t.access)
+        if (keepRefresh == null) e.remove("refresh_token") else e.putString("refresh_token", keepRefresh)
+        e.putLong("token_expires_at", Auth.expiresAt(nowMs, t.expiresInSec))
+        e.putLong("token_saved_at", nowMs)
+        e.commit()
+    }
 
     var userId: Long
         get() = prefs.getLong("user_id", 0L)
@@ -109,6 +149,9 @@ class Store(context: Context) {
 
     fun clearSession() {
         accessToken = null
+        refreshToken = null
+        tokenExpiresAtMs = 0L
+        tokenSavedAtMs = 0L
         userId = 0L
         username = ""
     }

@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Пароль закрытого ключа подписи даёт переменная окружения OGSMINI_KEY_PASSWORD (в GitHub Actions это секрет
+// репозитория с таким же именем). Файл ключа app/release.p12 лежит в репозитории, но без пароля он бесполезен.
+// Пароля нет (локальная сборка, чужой форк) — подпись общим открытым ключом debug.keystore: так сборка всё равно ставится.
+val releaseKeyPassword: String? = System.getenv("OGSMINI_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+
 android {
     namespace = "com.example.ogsmini"
     compileSdk = 35
@@ -12,12 +17,13 @@ android {
         applicationId = "com.example.ogsmini"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7"
+        versionCode = 8
+        versionName = "0.8"
     }
 
-    // Постоянный ключ подписи. GitHub собирает приложение на новой машине каждый раз, и без общего ключа
-    // Android не даёт поставить новую сборку поверх старой. Ключ лежит в репозитории открыто: приложение личное.
+    // Постоянный ключ подписи: GitHub собирает приложение на новой машине каждый раз, и без общего ключа
+    // Android не даёт поставить новую сборку поверх старой. Закрытый ключ (release) защищает пользователей от
+    // чужих «обновлений»; открытый debug.keystore — запасной вариант для сборок без пароля.
     signingConfigs {
         getByName("debug") {
             storeFile = file("debug.keystore")
@@ -25,11 +31,21 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        if (releaseKeyPassword != null) {
+            create("release") {
+                storeFile = file("release.p12")
+                storeType = "pkcs12"
+                storePassword = releaseKeyPassword
+                keyAlias = "ogsmini"
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName(if (releaseKeyPassword != null) "release" else "debug")
         }
     }
 

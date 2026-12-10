@@ -165,7 +165,8 @@ private fun App(vm: AppViewModel, dark: Boolean, openUrl: (String) -> Unit) {
         when (screen) {
             is Screen.Login -> LoginScreen(
                 state = login,
-                initialClientId = vm.clientId,
+                customClientId = vm.customClientId,
+                version = AppViewModel.VERSION,
                 onBrowserLogin = { id -> vm.beginBrowserLogin(id)?.let(openUrl) },
                 onPasswordLogin = { id, user, pass -> vm.passwordLogin(id, user, pass) },
             )

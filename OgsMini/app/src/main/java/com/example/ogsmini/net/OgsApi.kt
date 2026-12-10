@@ -49,6 +49,16 @@ class OgsApi(private val http: OkHttpClient) {
                 .build()
         )
 
+    /** Продление входа: меняем refresh-токен на новые токены (публичному клиенту секрет не нужен). */
+    fun refresh(clientId: String, refreshToken: String): Tokens =
+        postToken(
+            FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", refreshToken)
+                .add("client_id", clientId)
+                .build()
+        )
+
     /** Профиль и JWT для realtime-сокета. */
     fun config(token: String): UiConfig =
         Wire.parseConfig(getJson("/api/v1/ui/config", token))

@@ -27,17 +27,23 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.ogsmini.LoginUi
 
+/**
+ * Экран входа: одна кнопка. Client ID встроен в приложение, поэтому регистрировать своё приложение на OGS не нужно.
+ * Свой Client ID и вход по паролю спрятаны в «Дополнительно» — они для тех, кто делает свою сборку.
+ */
 @Composable
 fun LoginScreen(
     state: LoginUi,
-    initialClientId: String,
-    onBrowserLogin: (clientId: String) -> Unit,
-    onPasswordLogin: (clientId: String, user: String, password: String) -> Unit,
+    customClientId: String,
+    version: String,
+    onBrowserLogin: (customClientId: String) -> Unit,
+    onPasswordLogin: (customClientId: String, user: String, password: String) -> Unit,
 ) {
-    var clientId by remember { mutableStateOf(initialClientId) }
+    var clientId by remember { mutableStateOf(customClientId) }
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
-    var usePassword by remember { mutableStateOf(false) }
+    // «Дополнительно» раскрыто сразу, если раньше был введён свой Client ID
+    var advanced by remember { mutableStateOf(customClientId.isNotBlank()) }
 
     Surface(Modifier.fillMaxSize()) {
         Column(
@@ -48,28 +54,43 @@ fun LoginScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("OGS Mini", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                "Вход через OAuth2. Один раз зарегистрируйте своё приложение на " +
-                    "online-go.com/oauth2/applications (шаги — в README) и вставьте Client ID.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            OutlinedTextField(
-                value = clientId,
-                onValueChange = { clientId = it },
-                label = { Text("Client ID") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Text("Неофициальный клиент для online-go.com", style = MaterialTheme.typography.bodyLarge)
+
             Button(
                 onClick = { onBrowserLogin(clientId) },
                 enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("Войти через браузер") }
+            ) { Text("Войти через OGS") }
+            Text(
+                "Откроется сайт OGS. Войдите там (если ещё не вошли) и нажмите «Разрешить»: " +
+                    "приложение откроется само. Пароль приложение не видит.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
 
-            TextButton(onClick = { usePassword = !usePassword }) {
-                Text(if (usePassword) "Скрыть вход по паролю" else "Войти по паролю")
+            if (state.busy) CircularProgressIndicator()
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+
+            TextButton(onClick = { advanced = !advanced }) {
+                Text(if (advanced) "Дополнительно ▴" else "Дополнительно ▾")
             }
-            if (usePassword) {
+            if (advanced) {
+                Text(
+                    "Свой Client ID нужен, только если вы зарегистрировали собственное приложение на " +
+                        "online-go.com/oauth2/applications. Пусто — используется встроенный.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = clientId,
+                    onValueChange = { clientId = it },
+                    label = { Text("Свой Client ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Вход по паролю работает, только если ваше приложение на OGS зарегистрировано с типом входа " +
+                        "«password». Со встроенным Client ID его нет: используйте кнопку выше.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
                 OutlinedTextField(
                     value = user,
                     onValueChange = { user = it },
@@ -90,11 +111,10 @@ fun LoginScreen(
                     onClick = { onPasswordLogin(clientId, user, pass) },
                     enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Войти") }
+                ) { Text("Войти по паролю") }
             }
 
-            if (state.busy) CircularProgressIndicator()
-            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Text("Версия $version", style = MaterialTheme.typography.bodySmall)
         }
     }
 }

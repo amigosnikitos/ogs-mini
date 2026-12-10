@@ -11,6 +11,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    env:
+      # Пароль ключа подписи релизов: секрет репозитория (Settings → Secrets and variables → Actions).
+      # Секрета нет (например, в чужом форке) — приложение подписывается открытым ключом app/debug.keystore.
+      OGSMINI_KEY_PASSWORD: ${{ secrets.OGSMINI_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -20,12 +24,12 @@ jobs:
           java-version: 17
           cache: gradle
 
-      - name: Unit tests and debug APK
+      - name: Unit tests and release APK
         working-directory: OgsMini
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew :core:test :app:assembleDebug --no-daemon --console=plain --stacktrace 2>&1 | tee ../build.log
+          ./gradlew :core:test :app:assembleRelease --no-daemon --console=plain --stacktrace 2>&1 | tee ../build.log
 
       - name: Test summary
         if: always()
@@ -51,10 +55,24 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Name the APK
+        id: apk
+        run: |
+          VERSION=$(grep -m1 'versionName' OgsMini/app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
+          cp OgsMini/app/build/outputs/apk/release/app-release.apk OgsMini.apk
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ -n "$OGSMINI_KEY_PASSWORD" ]; then KEY="закрытым ключом релизов"; else KEY="открытым ключом debug.keystore"; fi
+          echo "Версия $VERSION, подписано $KEY" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Постоянная ссылка для скачивания: https://github.com/<владелец>/<репозиторий>/releases/latest/download/OgsMini.apk
       - name: Publish APK to Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: OGS Mini latest build
-          prerelease: true
-          files: OgsMini/app/build/outputs/apk/debug/app-debug.apk
+          name: OGS Mini ${{ steps.apk.outputs.version }}
+          prerelease: false
+          make_latest: true
+          body: |
+            Неофициальный клиент online-go.com для Android. Скачайте файл **OgsMini.apk** ниже и откройте его на телефоне.
+            Как установить и как войти — в [README](https://github.com/amigosnikitos/ogs-mini#readme).
+          files: OgsMini.apk
