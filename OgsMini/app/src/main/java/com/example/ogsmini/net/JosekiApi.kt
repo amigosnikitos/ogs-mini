@@ -48,7 +48,7 @@ class JosekiApi(private val http: OkHttpClient, cacheRoot: File?) {
         val req = Request.Builder()
             .url(Joseki.nodeUrl(source, id))
             .header("Accept", "application/json")
-            .header("User-Agent", "OgsMini/0.8 (Android)")
+            .header("User-Agent", "OgsMini/0.8.1 (Android)")
             .build()
         http.newCall(req).execute().use { resp ->
             // Всегда UTF-8, как у браузера (fetch): кодировку из заголовка Josekipedia указывает не всегда верно

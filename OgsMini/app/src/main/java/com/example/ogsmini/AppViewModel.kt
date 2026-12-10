@@ -191,7 +191,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         const val REDIRECT_URI = "gobo://callback"
         private const val TAG = "OgsMini"
-        const val VERSION = "0.8"
+        const val VERSION = "0.8.1"
         private const val AUTOPLAY_MS = 1000L
     }
 
